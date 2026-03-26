@@ -1,22 +1,28 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
-  version: 0.1.0
-  description: API specification
+  version: 1.0.0
+  description: BitFarm API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
-    description: Health operations
+  - name: auth
+  - name: user
+  - name: machines
+  - name: wallet
+  - name: referrals
+  - name: spin
+  - name: streak
+  - name: badges
+  - name: admin
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,13 +30,813 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /auth/send-otp:
+    post:
+      operationId: sendOtp
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone:
+                  type: string
+      responses:
+        "200":
+          description: OTP sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OtpResponse"
+  /auth/verify-otp:
+    post:
+      operationId: verifyOtp
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code]
+              properties:
+                phone:
+                  type: string
+                code:
+                  type: string
+                fullName:
+                  type: string
+                referralCode:
+                  type: string
+      responses:
+        "200":
+          description: Verified
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+  /auth/refresh:
+    post:
+      operationId: refreshToken
+      tags: [auth]
+      responses:
+        "200":
+          description: Refreshed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+  /auth/register-fcm:
+    post:
+      operationId: registerFcm
+      tags: [auth]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fcmToken]
+              properties:
+                fcmToken:
+                  type: string
+      responses:
+        "200":
+          description: Registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+  /user/profile:
+    get:
+      operationId: getProfile
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+    put:
+      operationId: updateProfile
+      tags: [user]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName]
+              properties:
+                fullName:
+                  type: string
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+  /user/dashboard:
+    get:
+      operationId: getDashboard
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dashboard"
+  /user/notifications:
+    get:
+      operationId: getNotifications
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Notifications list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Notification"
+  /user/notifications/read-all:
+    put:
+      operationId: markAllNotificationsRead
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: All read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+  /machines/tiers:
+    get:
+      operationId: getMachineTiers
+      tags: [machines]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Machine tiers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MachineTier"
+  /machines/mine:
+    get:
+      operationId: getMyMachines
+      tags: [machines]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: My machines
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UserMachine"
+  /machines/buy:
+    post:
+      operationId: buyMachine
+      tags: [machines]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tierId]
+              properties:
+                tierId:
+                  type: integer
+      responses:
+        "200":
+          description: Machine purchased
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BuyMachineResponse"
+  /machines/fractions:
+    get:
+      operationId: getMachineFractions
+      tags: [machines]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Available fractions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MachineFraction"
+  /wallet/balance:
+    get:
+      operationId: getWalletBalance
+      tags: [wallet]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Balance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletBalance"
+  /wallet/transactions:
+    get:
+      operationId: getTransactions
+      tags: [wallet]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+        - name: type
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Transactions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionList"
+  /wallet/deposit/mpesa:
+    post:
+      operationId: depositMpesa
+      tags: [wallet]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, amount]
+              properties:
+                phone:
+                  type: string
+                amount:
+                  type: number
+      responses:
+        "200":
+          description: STK Push initiated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MpesaDepositResponse"
+  /wallet/withdraw:
+    post:
+      operationId: requestWithdrawal
+      tags: [wallet]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method, amount, destination]
+              properties:
+                method:
+                  type: string
+                  enum: [mpesa, usdt]
+                amount:
+                  type: number
+                destination:
+                  type: string
+      responses:
+        "200":
+          description: Withdrawal requested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WithdrawalResponse"
+  /referrals/stats:
+    get:
+      operationId: getReferralStats
+      tags: [referrals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferralStats"
+  /referrals/network:
+    get:
+      operationId: getReferralNetwork
+      tags: [referrals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Network
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ReferralNetworkMember"
+  /referrals/leaderboard:
+    get:
+      operationId: getReferralLeaderboard
+      tags: [referrals]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Leaderboard
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LeaderboardEntry"
+  /spin/tickets:
+    get:
+      operationId: getSpinTickets
+      tags: [spin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Ticket count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpinTickets"
+  /spin/spin:
+    post:
+      operationId: doSpin
+      tags: [spin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Spin result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpinResult"
+  /spin/history:
+    get:
+      operationId: getSpinHistory
+      tags: [spin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Spin history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SpinHistoryItem"
+  /streak/checkin:
+    post:
+      operationId: streakCheckin
+      tags: [streak]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Streak updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreakResponse"
+  /badges/mine:
+    get:
+      operationId: getMyBadges
+      tags: [badges]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Badges
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Badge"
+  /admin/login:
+    post:
+      operationId: adminLogin
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Admin logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuthResponse"
+  /admin/dashboard:
+    get:
+      operationId: getAdminDashboard
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Admin dashboard
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminDashboard"
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
     HealthStatus:
       type: object
       properties:
         status:
           type: string
-      required:
-        - status
-
+      required: [status]
+    MessageResponse:
+      type: object
+      properties:
+        message:
+          type: string
+      required: [message]
+    OtpResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        expiresAt:
+          type: string
+        otp:
+          type: string
+      required: [message]
+    AuthResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        userId:
+          type: string
+        isNewUser:
+          type: boolean
+      required: [accessToken]
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: string
+        phone:
+          type: string
+        full_name:
+          type: string
+        referral_code:
+          type: string
+        balance_kes:
+          type: string
+        total_earned:
+          type: string
+        current_streak:
+          type: integer
+        badge_count:
+          type: string
+        machine_count:
+          type: string
+        created_at:
+          type: string
+    Dashboard:
+      type: object
+      properties:
+        wallet:
+          type: object
+          properties:
+            balance_kes:
+              type: string
+            total_earned:
+              type: string
+            total_withdrawn:
+              type: string
+        machines:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserMachine"
+        recentTransactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+        streak:
+          type: object
+          properties:
+            current_streak:
+              type: integer
+            longest_streak:
+              type: integer
+        unreadNotifications:
+          type: integer
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        type:
+          type: string
+        read:
+          type: boolean
+        sent_at:
+          type: string
+    MachineTier:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        icon:
+          type: string
+        price_kes:
+          type: string
+        weekly_return_pct:
+          type: string
+        weekly_amount_kes:
+          type: string
+    UserMachine:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        icon:
+          type: string
+        weekly_amount_kes:
+          type: string
+        price_kes:
+          type: string
+        next_payout_at:
+          type: string
+        total_paid_out:
+          type: string
+    BuyMachineResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        machineId:
+          type: string
+        newBalance:
+          type: number
+        spinTicketAwarded:
+          type: boolean
+    MachineFraction:
+      type: object
+      properties:
+        id:
+          type: string
+        pct_for_sale:
+          type: string
+        asking_price:
+          type: string
+        machine_name:
+          type: string
+        icon:
+          type: string
+        seller_name:
+          type: string
+    WalletBalance:
+      type: object
+      properties:
+        balance_kes:
+          type: string
+        balance_usdt:
+          type: string
+        locked_balance:
+          type: string
+        total_earned:
+          type: string
+        total_withdrawn:
+          type: string
+    TransactionList:
+      type: object
+      properties:
+        transactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+        page:
+          type: integer
+        limit:
+          type: integer
+    Transaction:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        amount_kes:
+          type: string
+        direction:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+    MpesaDepositResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        depositId:
+          type: string
+    WithdrawalResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        fee:
+          type: number
+        netAmount:
+          type: number
+    ReferralStats:
+      type: object
+      properties:
+        total_referrals:
+          type: string
+        total_earned:
+          type: string
+        commission_rate:
+          type: string
+    ReferralNetworkMember:
+      type: object
+      properties:
+        full_name:
+          type: string
+        phone:
+          type: string
+        joined_at:
+          type: string
+        commission_amt:
+          type: string
+        status:
+          type: string
+        machine_name:
+          type: string
+    LeaderboardEntry:
+      type: object
+      properties:
+        full_name:
+          type: string
+        referral_count:
+          type: string
+        total_earned:
+          type: string
+    SpinTickets:
+      type: object
+      properties:
+        tickets:
+          type: integer
+    SpinResult:
+      type: object
+      properties:
+        prize:
+          type: object
+          properties:
+            id:
+              type: integer
+            label:
+              type: string
+            prize_type:
+              type: string
+            cash_amount:
+              type: string
+        won:
+          type: boolean
+    SpinHistoryItem:
+      type: object
+      properties:
+        created_at:
+          type: string
+        label:
+          type: string
+        prize_type:
+          type: string
+        cash_amount:
+          type: string
+    StreakResponse:
+      type: object
+      properties:
+        currentStreak:
+          type: integer
+        longestStreak:
+          type: integer
+        alreadyCheckedIn:
+          type: boolean
+        bonusTickets:
+          type: integer
+    Badge:
+      type: object
+      properties:
+        badge_key:
+          type: string
+        badge_name:
+          type: string
+        earned_at:
+          type: string
+    AdminAuthResponse:
+      type: object
+      properties:
+        token:
+          type: string
+        admin:
+          type: object
+          properties:
+            id:
+              type: string
+            username:
+              type: string
+            role:
+              type: string
+    AdminDashboard:
+      type: object
+      properties:
+        totalUsers:
+          type: integer
+        depositsToday:
+          type: number
+        pendingWithdrawals:
+          type: integer
+        activeMachines:
+          type: integer
+        payoutsWeek:
+          type: number
+        signupsToday:
+          type: integer

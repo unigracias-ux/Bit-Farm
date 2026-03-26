@@ -24,3 +24,13 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[userenv]
+
+[userenv.shared]
+JWT_SECRET = "bitfarm_jwt_secret_key_minimum_32_chars_secure"
+JWT_REFRESH_SECRET = "bitfarm_refresh_secret_key_minimum_32_chars_secure"
+ADMIN_JWT_SECRET = "bitfarm_admin_jwt_secret_minimum_32_chars_secure"
+NODE_ENV = "development"
+AFRICAS_TALKING_USERNAME = "sandbox"
+MPESA_SHORTCODE = "174379"

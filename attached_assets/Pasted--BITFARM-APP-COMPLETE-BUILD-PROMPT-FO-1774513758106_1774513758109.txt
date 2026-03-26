@@ -1,0 +1,755 @@
+=============================================================
+BITFARM APP — COMPLETE BUILD PROMPT FOR REPLIT AI AGENT
+=============================================================
+
+Build me a full-stack web and mobile app called BitFarm. This is a crypto-themed mining rewards platform for young people in Kenya aged 18–28. Users buy virtual mining machines, earn weekly returns, invite friends for commissions, and win prizes on a spin wheel.
+
+Build the complete app — frontend, backend, database, payments, notifications, admin panel, and automated payouts — all in one project on Replit.
+
+-----------------------------------------------------------
+SECTION 1 — TECH STACK
+-----------------------------------------------------------
+
+Frontend:
+- React (with Vite) for the web app
+- React Router for navigation
+- Tailwind CSS for styling
+- Framer Motion for animations
+- Axios for API calls
+
+Backend:
+- Node.js with Express
+- JWT for authentication (access + refresh tokens)
+- bcrypt for password hashing
+- node-cron for scheduled payout jobs
+- Helmet.js for HTTP security headers
+- express-rate-limit for rate limiting
+- express-validator for input validation
+- cors with strict origin whitelist
+
+Database:
+- PostgreSQL (use Replit's built-in PostgreSQL)
+- Use the pg library (node-postgres) for queries
+- Run all schema migrations on server startup
+
+Notifications:
+- Firebase Cloud Messaging (FCM) for push notifications
+- Nodemailer (optional) for email receipts
+
+Payments:
+- Safaricom Daraja API for M-Pesa STK Push
+- NOWPayments API for USDT crypto deposits
+
+File structure:
+/client          → React frontend
+/server          → Express backend
+/server/routes   → API route files
+/server/jobs     → Cron job files
+/server/middleware → Auth, validation, rate limiting
+.env             → All secrets (never commit this)
+
+-----------------------------------------------------------
+SECTION 2 — SECURITY (implement all of these)
+-----------------------------------------------------------
+
+Authentication security:
+- Phone number + 6-digit OTP login (no passwords for regular users)
+- OTP expires after 5 minutes and is single-use
+- After 5 failed OTP attempts, lock the account for 15 minutes
+- JWT access tokens expire in 15 minutes
+- JWT refresh tokens expire in 7 days, stored in httpOnly cookie
+- Refresh token rotation — issue a new refresh token on every use and invalidate the old one
+- Store refresh token hashes in the database, not the raw token
+- On logout, delete the refresh token from database immediately
+
+API security:
+- Rate limiting: max 100 requests per 15 minutes per IP globally
+- Stricter rate limiting on auth endpoints: max 10 requests per 15 minutes per IP
+- All inputs validated and sanitised with express-validator before processing
+- SQL queries use parameterised statements only — no string concatenation
+- Helmet.js on all responses (sets X-Frame-Options, CSP, HSTS, etc.)
+- CORS restricted to your Replit domain only
+- All API routes require authentication except /auth/* routes
+- Verify JWT on every protected request via middleware
+
+Financial security:
+- All wallet balance changes happen inside database transactions
+- Before deducting money, always check balance >= amount in the same transaction
+- Log every balance change in the transactions table with before and after balance
+- Withdrawal requests are queued and processed manually by admin or after admin approval
+- Double-spend protection: use a unique idempotency key on every payment request
+- Never expose wallet balances in URLs or logs
+
+Admin security:
+- Admin accounts are separate from regular user accounts
+- Admin routes require a separate admin JWT with role = 'admin'
+- Admin accounts can only be created directly in the database (no signup endpoint)
+- All admin actions are recorded in the audit_log table with timestamp and IP address
+
+-----------------------------------------------------------
+SECTION 3 — DATABASE SCHEMA
+-----------------------------------------------------------
+
+Create and run these tables on server startup using PostgreSQL:
+
+-- Users
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone VARCHAR(20) UNIQUE NOT NULL,
+  full_name VARCHAR(100) NOT NULL,
+  referral_code VARCHAR(12) UNIQUE NOT NULL,
+  referred_by UUID REFERENCES users(id),
+  fcm_token TEXT,
+  kyc_verified BOOLEAN DEFAULT FALSE,
+  is_active BOOLEAN DEFAULT TRUE,
+  login_attempts INT DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- OTP codes
+CREATE TABLE IF NOT EXISTS otp_codes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone VARCHAR(20) NOT NULL,
+  code VARCHAR(6) NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Refresh tokens
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Wallets
+CREATE TABLE IF NOT EXISTS wallets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  balance_kes NUMERIC(12,2) DEFAULT 0.00,
+  balance_usdt NUMERIC(12,6) DEFAULT 0.000000,
+  locked_balance NUMERIC(12,2) DEFAULT 0.00,
+  total_earned NUMERIC(12,2) DEFAULT 0.00,
+  total_withdrawn NUMERIC(12,2) DEFAULT 0.00,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Machine tiers
+CREATE TABLE IF NOT EXISTS machine_tiers (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(50) NOT NULL,
+  icon VARCHAR(10),
+  price_kes NUMERIC(10,2) NOT NULL,
+  weekly_return_pct NUMERIC(5,2) NOT NULL,
+  weekly_amount_kes NUMERIC(10,2) NOT NULL,
+  is_active BOOLEAN DEFAULT TRUE,
+  sort_order INT DEFAULT 0
+);
+
+INSERT INTO machine_tiers (name, icon, price_kes, weekly_return_pct, weekly_amount_kes, sort_order)
+VALUES
+  ('Bronze Rig',  '🔩', 500,   15, 75,   1),
+  ('Silver Rig',  '⚙️', 2000,  17, 340,  2),
+  ('Gold Rig',    '🏆', 5000,  18, 900,  3),
+  ('Diamond Rig', '💎', 15000, 20, 3000, 4)
+ON CONFLICT DO NOTHING;
+
+-- User machines (owned)
+CREATE TABLE IF NOT EXISTS user_machines (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  tier_id INT NOT NULL REFERENCES machine_tiers(id),
+  purchased_at TIMESTAMPTZ DEFAULT NOW(),
+  last_payout_at TIMESTAMPTZ,
+  next_payout_at TIMESTAMPTZ DEFAULT NOW() + INTERVAL '7 days',
+  total_paid_out NUMERIC(12,2) DEFAULT 0.00,
+  is_active BOOLEAN DEFAULT TRUE
+);
+
+-- Machine fractions (marketplace)
+CREATE TABLE IF NOT EXISTS machine_fractions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  machine_id UUID NOT NULL REFERENCES user_machines(id),
+  seller_id UUID NOT NULL REFERENCES users(id),
+  buyer_id UUID REFERENCES users(id),
+  pct_for_sale NUMERIC(5,2) NOT NULL,
+  asking_price NUMERIC(10,2) NOT NULL,
+  status VARCHAR(20) DEFAULT 'listed',
+  listed_at TIMESTAMPTZ DEFAULT NOW(),
+  sold_at TIMESTAMPTZ
+);
+
+-- Payouts (weekly earnings records)
+CREATE TABLE IF NOT EXISTS payouts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  machine_id UUID NOT NULL REFERENCES user_machines(id),
+  amount_kes NUMERIC(10,2) NOT NULL,
+  payout_week DATE NOT NULL,
+  status VARCHAR(20) DEFAULT 'pending',
+  processed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Referrals
+CREATE TABLE IF NOT EXISTS referrals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  referrer_id UUID NOT NULL REFERENCES users(id),
+  referred_id UUID NOT NULL REFERENCES users(id),
+  machine_id UUID REFERENCES user_machines(id),
+  purchase_amount NUMERIC(10,2),
+  commission_pct NUMERIC(5,2) DEFAULT 8.00,
+  commission_amt NUMERIC(10,2),
+  status VARCHAR(20) DEFAULT 'pending',
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  paid_at TIMESTAMPTZ
+);
+
+-- Transactions (full ledger)
+CREATE TABLE IF NOT EXISTS transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  type VARCHAR(40) NOT NULL,
+  amount_kes NUMERIC(12,2) NOT NULL,
+  direction VARCHAR(10) NOT NULL CHECK (direction IN ('credit','debit')),
+  balance_before NUMERIC(12,2) NOT NULL,
+  balance_after NUMERIC(12,2) NOT NULL,
+  reference VARCHAR(100),
+  description TEXT,
+  idempotency_key VARCHAR(100) UNIQUE,
+  status VARCHAR(20) DEFAULT 'completed',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Deposits
+CREATE TABLE IF NOT EXISTS deposits (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  method VARCHAR(20) NOT NULL,
+  amount_kes NUMERIC(12,2) NOT NULL,
+  external_ref VARCHAR(100) UNIQUE,
+  status VARCHAR(20) DEFAULT 'pending',
+  confirmed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Withdrawals
+CREATE TABLE IF NOT EXISTS withdrawals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  method VARCHAR(20) NOT NULL,
+  amount_kes NUMERIC(12,2) NOT NULL,
+  fee_kes NUMERIC(8,2) DEFAULT 0.00,
+  net_amount NUMERIC(12,2) NOT NULL,
+  destination VARCHAR(100),
+  status VARCHAR(20) DEFAULT 'pending',
+  approved_by UUID,
+  processed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Spin prizes catalogue
+CREATE TABLE IF NOT EXISTS spin_prizes (
+  id SERIAL PRIMARY KEY,
+  label VARCHAR(50) NOT NULL,
+  prize_type VARCHAR(20) NOT NULL,
+  cash_amount NUMERIC(10,2),
+  rig_tier_id INT REFERENCES machine_tiers(id),
+  ticket_count INT,
+  probability_weight INT DEFAULT 10,
+  is_active BOOLEAN DEFAULT TRUE
+);
+
+INSERT INTO spin_prizes (label, prize_type, cash_amount, probability_weight)
+VALUES
+  ('KES 1,000', 'cash', 1000, 5),
+  ('KES 500',   'cash', 500,  10),
+  ('KES 300',   'cash', 300,  15),
+  ('KES 200',   'cash', 200,  20),
+  ('KES 100',   'cash', 100,  25),
+  ('Try Again', 'empty', null, 30),
+  ('2x Tickets','tickets', null, 12),
+  ('Try Again', 'empty', null, 30)
+ON CONFLICT DO NOTHING;
+
+-- Spin tickets
+CREATE TABLE IF NOT EXISTS spin_tickets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  source VARCHAR(40),
+  used BOOLEAN DEFAULT FALSE,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Spin results
+CREATE TABLE IF NOT EXISTS spin_results (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  ticket_id UUID NOT NULL REFERENCES spin_tickets(id),
+  prize_id INT NOT NULL REFERENCES spin_prizes(id),
+  prize_claimed BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Login streaks
+CREATE TABLE IF NOT EXISTS login_streaks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID UNIQUE NOT NULL REFERENCES users(id),
+  current_streak INT DEFAULT 0,
+  longest_streak INT DEFAULT 0,
+  last_login_date DATE,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Achievement badges
+CREATE TABLE IF NOT EXISTS user_badges (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  badge_key VARCHAR(50) NOT NULL,
+  badge_name VARCHAR(100),
+  earned_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(user_id, badge_key)
+);
+
+-- Notifications
+CREATE TABLE IF NOT EXISTS notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),
+  title VARCHAR(100) NOT NULL,
+  body TEXT,
+  type VARCHAR(40),
+  read BOOLEAN DEFAULT FALSE,
+  sent_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Admin users (separate from regular users)
+CREATE TABLE IF NOT EXISTS admins (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username VARCHAR(50) UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role VARCHAR(20) DEFAULT 'admin',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Audit log
+CREATE TABLE IF NOT EXISTS audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  actor_id UUID,
+  actor_type VARCHAR(20) DEFAULT 'user',
+  action VARCHAR(100) NOT NULL,
+  target_table VARCHAR(50),
+  target_id UUID,
+  old_value JSONB,
+  new_value JSONB,
+  ip_address TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Indexes for performance at 10,000+ users
+CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+CREATE INDEX IF NOT EXISTS idx_users_referral ON users(referral_code);
+CREATE INDEX IF NOT EXISTS idx_user_machines_next_payout ON user_machines(next_payout_at) WHERE is_active = TRUE;
+CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id) WHERE read = FALSE;
+CREATE INDEX IF NOT EXISTS idx_spin_tickets_user ON spin_tickets(user_id) WHERE used = FALSE;
+
+-----------------------------------------------------------
+SECTION 4 — BACKEND API ROUTES
+-----------------------------------------------------------
+
+Build the following REST API endpoints:
+
+AUTH ROUTES (/api/auth):
+POST /send-otp        → Generate a 6-digit OTP, save hashed version to otp_codes, send via Africa's Talking SMS API
+POST /verify-otp      → Verify OTP, create user if new, return access token + set refresh token cookie
+POST /refresh         → Validate refresh token cookie, issue new access + refresh tokens
+POST /logout          → Delete refresh token from database, clear cookie
+POST /register-fcm    → Save Firebase FCM token for push notifications (requires auth)
+
+USER ROUTES (/api/user) — all require auth:
+GET  /profile         → Return user profile, wallet balance, badge count, streak
+PUT  /profile         → Update full name only
+GET  /dashboard       → Return wallet balance, active machines with payout countdown, weekly earnings, recent transactions
+GET  /notifications   → Return last 20 notifications
+PUT  /notifications/:id/read → Mark one notification as read
+PUT  /notifications/read-all → Mark all as read
+
+MACHINE ROUTES (/api/machines) — all require auth:
+GET  /tiers           → List all active machine tiers
+GET  /mine            → List user's owned machines with next_payout_at countdown
+POST /buy             → Buy a machine (deduct from wallet in a DB transaction, insert user_machine, award 1 spin ticket, check referral, fire notification)
+GET  /fractions       → List all available machine fractions for sale
+POST /sell-fraction   → List a fraction of an owned machine for sale
+POST /buy-fraction    → Purchase a listed fraction
+
+WALLET ROUTES (/api/wallet) — all require auth:
+GET  /balance         → Return wallet balances and stats
+GET  /transactions    → Paginated transaction history with type filter
+POST /deposit/mpesa   → Initiate M-Pesa STK Push via Daraja API
+POST /deposit/mpesa/callback → Daraja webhook — confirm deposit, credit wallet, fire notification
+POST /deposit/usdt    → Generate NOWPayments invoice, return payment address
+POST /deposit/usdt/callback → NOWPayments webhook — confirm payment, credit wallet
+POST /withdraw        → Request withdrawal (validate min KES 200, lock funds, create withdrawal record with status=pending, notify admin)
+
+REFERRAL ROUTES (/api/referrals) — all require auth:
+GET  /stats           → Return total referrals, earnings, commission rate
+GET  /network         → List friends who joined via user's referral code
+GET  /leaderboard     → Top 10 referrers this week (public names + amounts)
+
+SPIN ROUTES (/api/spin) — all require auth:
+GET  /tickets         → Return user's available ticket count
+POST /spin            → Use 1 ticket, run weighted random prize draw, record result, credit prize if cash, return result
+GET  /history         → Last 10 spin results
+
+STREAK ROUTES (/api/streak) — all require auth:
+POST /checkin         → Record daily login, update streak counter, award milestone tickets/bonuses, return updated streak
+
+BADGE ROUTES (/api/badges) — all require auth:
+GET  /mine            → Return all earned badges
+
+ADMIN ROUTES (/api/admin) — all require admin JWT:
+POST /login           → Admin login with username + password, returns admin JWT
+GET  /dashboard       → Total users, total deposits, total payouts, total withdrawals, active machines count, today's signups
+GET  /users           → Paginated user list with search by name or phone
+GET  /users/:id       → Full user detail: profile, wallet, machines, transactions, referrals
+PUT  /users/:id/suspend → Suspend or unsuspend a user account
+GET  /withdrawals     → List all pending withdrawal requests
+PUT  /withdrawals/:id/approve → Approve a withdrawal (trigger M-Pesa payout, update status, notify user)
+PUT  /withdrawals/:id/reject  → Reject a withdrawal (return funds to wallet, notify user)
+GET  /payouts         → List all payouts this week with totals
+POST /payouts/run-now → Manually trigger the weekly payout job
+GET  /transactions    → All platform transactions with filters
+GET  /spin-prizes     → List prizes
+PUT  /spin-prizes/:id → Update a prize amount or probability weight
+GET  /audit-log       → Paginated audit log
+POST /notifications/broadcast → Send a push notification to all users or a filtered segment
+
+-----------------------------------------------------------
+SECTION 5 — FRONTEND SCREENS
+-----------------------------------------------------------
+
+Build the following screens using React. The app should work perfectly on mobile (375px–430px width) and also display cleanly on desktop.
+
+GLOBAL DESIGN SYSTEM:
+- Background: #0a0a1a (very dark navy)
+- Primary accent: #f0a500 (gold)
+- Secondary accent: #ff6b35 (orange)
+- Success: #4caf50
+- Danger: #f44336
+- Card background: #111225
+- Border color: rgba(255,255,255,0.07)
+- Font: 'Sora' from Google Fonts (import it)
+- All monetary amounts formatted as: KES 1,234
+- All numbers animate counting up when they first appear on screen (use Framer Motion or a counter hook)
+- Use Framer Motion for all screen transitions (fade + slide up)
+- Bottom navigation bar on mobile, sidebar on desktop
+
+SCREEN 1 — WELCOME / SPLASH:
+- Full screen dark background with animated gold particle effect (use canvas or CSS)
+- Large ⛏️ emoji with "BitFarm" in bold gold text below it
+- Tagline: "Mine. Earn. Win." fading in letter by letter
+- Two buttons appearing after 1.5s: "Get Started" (gold filled) and "Log In" (outlined)
+
+SCREEN 2 — PHONE LOGIN:
+- "Enter your phone number" heading
+- Phone input pre-filled with +254 country code
+- "Send Code" gold button
+- Below: "By continuing you agree to our Terms of Service"
+- Loading spinner on button while OTP is sending
+- Show toast: "Code sent to +254 7XX XXX XXX ✓"
+
+SCREEN 3 — OTP VERIFICATION:
+- "Enter the 6-digit code" heading
+- 6 separate digit input boxes in a row — auto-advance on each digit typed, auto-submit on last digit
+- 60-second resend countdown timer
+- Shake animation on boxes if wrong code entered
+- Success tick animation when correct
+
+SCREEN 4 — CREATE PROFILE (new users only):
+- Full name input
+- Optional referral code input
+- "Create Account" gold button
+- Confetti burst animation on successful account creation
+
+SCREEN 5 — DASHBOARD:
+Top section:
+- Greeting: "Good morning, [Name] 👋"
+- Notification bell with red badge count
+- Wallet balance card with gold gradient border, animated counter, and 3 mini stats (Weekly Earn / Total Earned / Active Machines)
+- "Next payout in X days" countdown with animated circular progress ring
+
+My Machines section:
+- Card for each owned machine showing: machine name, emoji, KES earned this week, horizontal progress bar filling toward next payout, days left label
+- "Buy a machine" card at the end prompting users to upgrade
+
+Referral streak banner:
+- "🔥 X day streak!" badge
+- "Invite friends — earn 8% commission" with "Share" button
+
+Bottom quick stats:
+- Total Earned | Friends Referred | Spin Wins
+
+SCREEN 6 — MACHINES:
+- Tab switcher at top: "Shop" | "My Machines"
+- Shop tab: 4 machine tier cards, each with name, emoji, weekly return %, KES cost, weekly KES amount, daily KES amount, "Buy Now" button
+- My Machines tab: shows owned machines with "Sell Fraction" button opening a bottom sheet with a slider (10–90%) and calculated price
+- Fraction Marketplace section: list of fractions for sale from other users with "Buy" button
+- When buy is tapped: show a confirmation modal with the cost, then deduct and animate a machine appearing in "My Machines"
+
+SCREEN 7 — REFERRALS:
+- Referral code displayed large in a card with "Copy" and "Share to WhatsApp" buttons
+- Stats row: Friends | KES Earned | Commission Rate
+- Weekly leaderboard: top 5 with rank, name, earnings — current user highlighted in gold
+- "Your Network" list: friend name, machine bought, commission earned, join date, "Pending" badge if no machine yet
+- "How it works" expandable section
+
+SCREEN 8 — SPIN & WIN:
+- Animated spinning wheel (8 segments, canvas or SVG) with a gold pointer arrow
+- Ticket counter: "You have X tickets 🎟️"
+- "SPIN NOW" gold button — disabled when 0 tickets
+- When spinning: play a ticking sound, animate wheel with cubic-ease-out deceleration over 4 seconds
+- When result lands: explode confetti from the pointer, show a fullscreen celebration popup with prize name
+- "Share your win" button in popup — generates a shareable card image using html2canvas
+- Prize history: last 5 spins shown below the wheel
+- "How to earn tickets" section at bottom
+
+SCREEN 9 — WALLET:
+- Available balance (large, gold)
+- USDT equivalent shown below
+- 3 action buttons: Deposit | Withdraw | Convert
+- Deposit bottom sheet: M-Pesa option (phone + amount → STK Push) and USDT option (address + QR code)
+- Withdraw bottom sheet: M-Pesa or USDT, minimum KES 200, 2% fee shown, "Arrives in ~5 minutes" note
+- Transaction history with tabs: All | Deposits | Withdrawals | Earnings | Referrals
+- Each transaction: icon, type, description, amount in green/red, date
+
+SCREEN 10 — PROFILE:
+- Avatar circle with user's initials
+- Full name, phone number, member since date
+- Achievement badges displayed as a grid of colourful icons
+- Login streak counter with flame emoji
+- Settings section: Change name, Notification preferences, Log out
+
+NOTIFICATIONS DRAWER:
+- Slide-in panel from the right when bell is tapped
+- List of notifications with type icon, title, body, time ago
+- Unread notifications have a gold left border
+- "Mark all read" button at the top
+
+ADMIN PANEL (separate route /admin — not part of main app):
+Build a clean, separate admin dashboard with:
+- Login page (username + password)
+- After login, sidebar navigation with: Dashboard | Users | Withdrawals | Payouts | Spin Prizes | Notifications | Audit Log
+- Dashboard page: cards showing total users, total deposits today, pending withdrawals, next payout total, platform revenue
+- Users page: searchable and filterable table — name, phone, join date, wallet balance, machines count, status — click row to open full user detail modal
+- Withdrawals page: table of pending withdrawals with Approve/Reject buttons — approving triggers M-Pesa payment automatically
+- Payouts page: shows upcoming payout totals by date, "Run Payouts Now" button, history of past payout runs
+- Spin Prizes page: edit prize amounts and weights with live probability preview
+- Broadcast Notifications page: title + body fields, audience selector (all users / users with machines / users without machines), send button
+- Audit Log page: paginated table of every admin action with actor, action, timestamp, IP
+
+-----------------------------------------------------------
+SECTION 6 — ANIMATIONS AND REWARDS UX
+-----------------------------------------------------------
+
+Make the app feel exceptionally rewarding and exciting. Implement all of these:
+
+1. Confetti explosion — trigger on: account created, first payout received, spin win (cash prizes), badge earned, referral commission received. Use canvas-confetti library.
+
+2. Number counter animation — all wallet balances, earnings, and stats should count up from 0 when they first render. Use a custom useCountUp React hook with a 1.5s ease-out duration.
+
+3. Machine purchase celebration — when a user buys a machine: show a fullscreen flash, play a success chime, animate the machine card "falling into" the My Machines list.
+
+4. Payout animation — when a payout is received: show a toast notification sliding up from the bottom with a gold coin emoji spinning: "⛏️ Payout received! KES X landed in your wallet"
+
+5. Spin wheel physics — the wheel should decelerate realistically using cubic-bezier easing over 3–5 seconds. The final segment should "settle" with a small bounce effect.
+
+6. Badge unlock animation — when a badge is earned: show a fullscreen modal with a glowing badge icon, animated rays of light, "Achievement Unlocked!" text, and the badge name.
+
+7. Streak fire animation — the streak counter flame emoji should pulse and glow if the streak is over 7 days. Use a CSS glow keyframe animation.
+
+8. Micro-interactions — add hover scale(1.03) on all machine cards, buttons should have an active scale(0.97) press feel, bottom nav icons should bounce on tap.
+
+9. Loading skeletons — instead of spinners, use skeleton shimmer placeholders for all data-loading states. Match the shape of the content being loaded.
+
+10. Haptic feedback — on mobile, trigger window.navigator.vibrate(50) on button taps, spin start, and prize wins.
+
+-----------------------------------------------------------
+SECTION 7 — WEEKLY PAYOUT ENGINE
+-----------------------------------------------------------
+
+Create a cron job in /server/jobs/payouts.js that runs every day at 8:00 AM East Africa Time (UTC+3):
+
+Logic:
+1. Query all user_machines where is_active = TRUE AND next_payout_at <= NOW()
+2. For each machine due, inside a database transaction:
+   a. Calculate payout amount from machine_tiers.weekly_amount_kes
+   b. Credit the user's wallet (wallets.balance_kes += amount, wallets.total_earned += amount)
+   c. Record the wallet balance before and after
+   d. Insert a payouts record with status = 'processed'
+   e. Insert a transactions record (type='payout', direction='credit')
+   f. Update user_machines: set last_payout_at = NOW(), next_payout_at = NOW() + 7 days, total_paid_out += amount
+   g. Send push notification: "⛏️ Payday! [Machine name] just earned you KES [amount]. Check your wallet!"
+   h. Insert a notification record in the notifications table
+3. After all payouts are processed, check for badge eligibility:
+   - If total_earned >= 10000: award "KES 10,000 Earned 🌟" badge
+   - If total_earned >= 50000: award "Top Earner 🏆" badge
+4. Log the entire payout run to the audit_log table with: machines processed, total amount paid, duration, any errors
+
+Referral commission logic (runs at machine purchase time, not payout time):
+1. When a user buys a machine, check if they were referred by someone
+2. If yes: calculate 8% of the machine price
+3. In a database transaction: credit the referrer's wallet, insert a transaction record, insert a referral record with status='paid'
+4. Send push notification to referrer: "💰 [Friend name] bought a [machine name]! You earned KES [commission]"
+
+-----------------------------------------------------------
+SECTION 8 — PUSH NOTIFICATIONS
+-----------------------------------------------------------
+
+Set up Firebase Cloud Messaging:
+
+Backend:
+1. Install firebase-admin SDK
+2. Initialise with service account credentials from .env
+3. Create a /server/services/notifications.js helper with functions:
+   - sendToUser(userId, title, body, data) → look up user's fcm_token, send via FCM, record in notifications table
+   - sendToAll(title, body, data) → batch send to all users with a valid fcm_token (use FCM batch API, max 500 per batch)
+   - sendToSegment(filter, title, body, data) → send to users matching a filter (e.g. all users with machines)
+
+Frontend:
+1. Request notification permission on first login
+2. Get the FCM token from Firebase
+3. POST it to /api/auth/register-fcm immediately
+4. Register a service worker (firebase-messaging-sw.js) to handle background notifications
+5. Foreground notifications: show as a beautiful toast in the bottom-left with the app's gold styling
+
+Trigger notifications for these events (all with matching notification table inserts):
+- Weekly payout received: "⛏️ Payday! [Machine] earned you KES [X]"
+- Referral commission: "💰 [Name] joined! You earned KES [X]"  
+- Friend bought a machine: "[Name] upgraded to [Machine]! You earned KES [X]"
+- Spin ticket earned: "🎟️ New spin ticket! Try your luck"
+- Streak reminder (sent at 8pm if user hasn't opened app): "🔥 Don't break your [X]-day streak!"
+- Withdrawal approved: "✅ Your KES [X] withdrawal has been sent to your M-Pesa"
+- Withdrawal rejected: "❌ Withdrawal of KES [X] was declined. Funds returned to your wallet"
+- Badge earned: "🏆 Achievement unlocked: [Badge name]!"
+- New spin prize unlocked (admin broadcast): "🎰 New prize on the wheel this week — spin now!"
+
+-----------------------------------------------------------
+SECTION 9 — PAYMENTS INTEGRATION
+-----------------------------------------------------------
+
+M-PESA (Daraja API):
+1. Store these in .env: MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_CALLBACK_URL
+2. Create /server/services/mpesa.js with:
+   - getAccessToken() → fetch OAuth token from Safaricom
+   - initiateSTKPush(phone, amount, accountRef) → trigger STK Push to user's phone
+   - processCallback(payload) → validate the callback, confirm payment, credit wallet
+3. Use sandbox credentials until ready for production
+4. Always verify the callback is genuinely from Safaricom before crediting any wallet
+
+NOWPAYMENTS (USDT):
+1. Store in .env: NOWPAYMENTS_API_KEY, NOWPAYMENTS_IPN_SECRET
+2. Create /server/services/crypto.js with:
+   - createInvoice(amountUSD, userId) → create a payment, return the USDT address and amount
+   - processWebhook(payload, signature) → verify IPN signature, confirm payment, credit wallet in KES using the current exchange rate
+
+WITHDRAWALS:
+- Minimum withdrawal: KES 200
+- Fee: 2% of amount (minimum KES 10)
+- M-Pesa withdrawals are processed manually by admin via the admin panel
+- USDT withdrawals are queued for manual processing
+- On approval: trigger M-Pesa B2C payment via Daraja API
+- Send push notification on approval or rejection
+
+-----------------------------------------------------------
+SECTION 10 — ENVIRONMENT VARIABLES
+-----------------------------------------------------------
+
+Create a .env file with all of the following. Fill in placeholders with real values:
+
+PORT=3000
+NODE_ENV=development
+DATABASE_URL=postgresql://...
+JWT_SECRET=your_super_secret_jwt_key_minimum_32_chars
+JWT_REFRESH_SECRET=your_super_secret_refresh_key_minimum_32_chars
+ADMIN_JWT_SECRET=your_admin_jwt_secret_minimum_32_chars
+FIREBASE_PROJECT_ID=your_firebase_project_id
+FIREBASE_PRIVATE_KEY="your_firebase_private_key"
+FIREBASE_CLIENT_EMAIL=your_firebase_client_email
+MPESA_CONSUMER_KEY=your_daraja_consumer_key
+MPESA_CONSUMER_SECRET=your_daraja_consumer_secret
+MPESA_SHORTCODE=174379
+MPESA_PASSKEY=your_mpesa_passkey
+MPESA_CALLBACK_URL=https://yourapp.replit.app/api/wallet/deposit/mpesa/callback
+NOWPAYMENTS_API_KEY=your_nowpayments_key
+NOWPAYMENTS_IPN_SECRET=your_nowpayments_ipn_secret
+AFRICAS_TALKING_API_KEY=your_africas_talking_key
+AFRICAS_TALKING_USERNAME=sandbox
+CLIENT_URL=https://yourapp.replit.app
+CORS_ORIGIN=https://yourapp.replit.app
+
+-----------------------------------------------------------
+SECTION 11 — ADDITIONAL FEATURES
+-----------------------------------------------------------
+
+Achievement badges — award automatically when conditions are met:
+- "First Machine 🏁" → first machine purchased
+- "First Payout 💰" → first payout received
+- "Social Starter 👥" → first referral joins
+- "Squad Goals 🤝" → 5 referrals join
+- "Lucky Spinner 🎰" → first spin win
+- "KES 10,000 Earned 🌟" → total earnings cross KES 10,000
+- "Diamond Miner 💎" → owns the Diamond Rig
+- "Loyal Miner 🔥" → 30-day login streak
+- "Whale 🐋" → total deposits above KES 50,000
+
+Login streaks:
+- Record the date of each login
+- If today is exactly 1 day after last login date, increment streak
+- If more than 1 day has passed, reset streak to 1
+- Milestone rewards:
+  - 3 days → 1 bonus spin ticket
+  - 7 days → 1 bonus spin ticket + 0.5% bonus on next payout
+  - 30 days → "Loyal Miner" badge + 2 bonus spin tickets
+- Show streak on dashboard as "🔥 X day streak!"
+
+Shareable win card:
+- After a spin win or payout, show a "Share your win" button
+- Use html2canvas to capture a branded card showing: BitFarm logo, "I just earned KES [X]!", user's referral code, app download link
+- Allow share to WhatsApp: window.open("https://wa.me/?text=...")
+- Allow download as image
+
+-----------------------------------------------------------
+SECTION 12 — FINAL INSTRUCTIONS
+-----------------------------------------------------------
+
+1. Start the backend server on port 3000 and serve the built React frontend from /client/dist as static files — single Replit project, single deployment.
+
+2. Run database schema migrations automatically on every server startup using a migration function that checks for table existence before creating.
+
+3. Create a /health endpoint that returns server status, database connection status, and uptime.
+
+4. Write a README.md explaining:
+   - How to set up environment variables
+   - How to run locally
+   - How to test M-Pesa in sandbox mode
+   - How to create the first admin account (SQL command)
+   - How to manually trigger the payout cron job via the admin panel
+
+5. The app must be fully functional on both mobile browsers and desktop. Use responsive Tailwind classes throughout.
+
+6. Seed the database with one test user on first run in development mode:
+   - Phone: +254700000000
+   - Name: Test User
+   - Referral code: TEST2025
+   - Wallet balance: KES 10,000 (for testing purchases)
+
+Build the complete app now. Start with the backend server and database setup, then build the frontend screens in the order listed above.
+=============================================================
+END OF PROMPT
+=============================================================
