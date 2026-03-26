@@ -1,4 +1,4 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "postgresql-16"]
 
 [[artifacts]]
 id = "artifacts/api-server"
@@ -34,3 +34,6 @@ ADMIN_JWT_SECRET = "bitfarm_admin_jwt_secret_minimum_32_chars_secure"
 NODE_ENV = "development"
 AFRICAS_TALKING_USERNAME = "sandbox"
 MPESA_SHORTCODE = "174379"
+
+[nix]
+channel = "stable-25_05"

@@ -60,7 +60,7 @@ export async function runMigrations() {
     await client.query(`
       CREATE TABLE IF NOT EXISTS machine_tiers (
         id SERIAL PRIMARY KEY,
-        name VARCHAR(50) NOT NULL,
+        name VARCHAR(50) NOT NULL UNIQUE,
         icon VARCHAR(10),
         price_kes NUMERIC(10,2) NOT NULL,
         weekly_return_pct NUMERIC(5,2) NOT NULL,
@@ -71,13 +71,21 @@ export async function runMigrations() {
     `);
 
     await client.query(`
+      ALTER TABLE machine_tiers ADD COLUMN IF NOT EXISTS name VARCHAR(50)
+    `).catch(() => {});
+
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_machine_tiers_name ON machine_tiers(name)
+    `);
+
+    await client.query(`
       INSERT INTO machine_tiers (name, icon, price_kes, weekly_return_pct, weekly_amount_kes, sort_order)
       VALUES
         ('Bronze Rig',  '🔩', 500,   15, 75,   1),
         ('Silver Rig',  '⚙️', 2000,  17, 340,  2),
         ('Gold Rig',    '🏆', 5000,  18, 900,  3),
         ('Diamond Rig', '💎', 15000, 20, 3000, 4)
-      ON CONFLICT DO NOTHING
+      ON CONFLICT (name) DO NOTHING
     `);
 
     await client.query(`
